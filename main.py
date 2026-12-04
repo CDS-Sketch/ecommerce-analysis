@@ -103,6 +103,7 @@ def load_data():
     # 建立三张表：categories / products / orders
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
+    # 每次重建三张表，避免程序跑第二遍时数据重复插进去
     cur.execute("DROP TABLE IF EXISTS orders")
     cur.execute("DROP TABLE IF EXISTS products")
     cur.execute("DROP TABLE IF EXISTS categories")
@@ -156,7 +157,7 @@ def clean_data(df):
     df["数量"] = pd.to_numeric(df["数量"], errors="coerce")
     df["省份"] = df["省份"].fillna("未知")
 
-    # 缺失销售额用 单价×数量 补齐
+    # 缺失销售额用 单价×数量 补齐（比直接删掉整行保留更多信息）
     fill = (df["单价"] * df["数量"]).round(2)
     df["销售额"] = df["销售额"].fillna(fill)
     # 剔除数量为负的异常记录
@@ -174,6 +175,7 @@ def clean_data(df):
 def sales_trend(df):
     """分析组-1：按月统计销售额与订单量，输出趋势图（图1）。"""
     t = df.copy()
+    # 日期是 2025-01-01 这种格式，取前 7 位就是 2025-01，正好用来按月分组
     t["月份"] = t["日期"].str[:7]
     monthly = t.groupby("月份").agg(
         销售额=("销售额", "sum"), 订单数=("订单号", "count")
@@ -233,6 +235,7 @@ def export_result(df, monthly, region, share):
     """输出组：导出分析结果到 CSV，并绘制散点图（图4）。"""
     # 1) 汇总结果导出
     summary_path = os.path.join(OUT_DIR, "分析结果汇总.csv")
+    # utf-8-sig 带 BOM，这样用 Excel 打开中文不会乱码
     with open(summary_path, "w", newline="", encoding="utf-8-sig") as f:
         f.write("=== 月度销售统计 ===\n")
         monthly.to_csv(f, index=False)
