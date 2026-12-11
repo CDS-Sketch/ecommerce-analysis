@@ -5,13 +5,13 @@
 在原有静态图表的基础上，额外生成一个可以在浏览器里"点选筛选"的网页：
   - 顶部 4 个指标卡：总销售额 / 订单数 / 平均客单价 / 覆盖地区数
   - 三个下拉筛选：省份、品类、月份（选"全部"表示不筛选）
-  - 三张联动图表：月度销售趋势、地区销售排名、品类销售占比
+  - 四张联动图表：月度销售趋势、中国地图（各省销售额分布）、地区销售排名、品类销售占比
   - 底部明细表：当前筛选结果的前若干条订单
 
 技术要点：
   1. 数据仍然来自 main.py 的 load_data() / clean_data()，不另起一套数据源；
   2. 把清洗后的 DataFrame 转成 JSON 直接嵌进 HTML，网页打开后不再依赖 Python；
-  3. echarts.min.js 也内嵌进同一个 HTML 文件，断网、双击都能用，方便答辩演示；
+  3. echarts.min.js 和中国地图 china.json 都内嵌进同一个 HTML 文件，断网、双击都能用；
   4. 筛选联动由页面里的一小段 JavaScript 完成：选中条件 -> 过滤数据 -> 重算指标 -> 重绘图表。
 
 运行方式：python dashboard.py
@@ -28,6 +28,7 @@ from main import BASE_DIR, OUT_DIR, load_data, clean_data
 
 # echarts 库文件（第 3 周下载到本地，用于内嵌，保证离线可用）
 ECHARTS_JS = os.path.join(BASE_DIR, "echarts.min.js")
+CHINA_JSON = os.path.join(BASE_DIR, "china.json")
 HTML_PATH = os.path.join(OUT_DIR, "交互式销售仪表盘.html")
 
 
@@ -41,8 +42,8 @@ def prepare_data(df):
     return records
 
 
-def build_html(records, echarts_js):
-    """把数据和 echarts 库拼成一个完整的、可离线打开的 HTML 页面。"""
+def build_html(records, echarts_js, china_geo):
+    """把数据、echarts 库和中国地图拼成一个完整的、可离线打开的 HTML 页面。"""
     # json.dumps 时确保中文不被转义成 \uXXXX，前端读起来就是正常汉字
     data_json = json.dumps(records, ensure_ascii=False)
 
@@ -56,6 +57,7 @@ def build_html(records, echarts_js):
     # 用占位符替换，避免 CSS/JS 里的大量花括号与字符串格式化冲突
     html = HTML_TEMPLATE
     html = html.replace("/*__ECHARTS__*/", echarts_js)
+    html = html.replace("/*__CHINA__*/", china_geo)
     html = html.replace("/*__DATA__*/", data_json)
     html = html.replace("<!--PROVINCES-->", options(provinces))
     html = html.replace("<!--CATEGORIES-->", options(categories))
@@ -68,18 +70,21 @@ def main():
     print("        第 3 周：生成交互式销售仪表盘")
     print("=" * 56)
 
-    if not os.path.exists(ECHARTS_JS):
-        raise FileNotFoundError(
-            "缺少 echarts 库文件：" + ECHARTS_JS + "\n请把 echarts.min.js 放在项目根目录再运行。"
-        )
+    for path in (ECHARTS_JS, CHINA_JSON):
+        if not os.path.exists(path):
+            raise FileNotFoundError(
+                "缺少文件：" + path + "\n请把 echarts.min.js 和 china.json 放在项目根目录再运行。"
+            )
 
     df = clean_data(load_data())          # 数据组：复用主程序，先清洗
     records = prepare_data(df)
 
     with open(ECHARTS_JS, "r", encoding="utf-8") as f:
         echarts_js = f.read()
+    with open(CHINA_JSON, "r", encoding="utf-8") as f:
+        china_geo = f.read()
 
-    html = build_html(records, echarts_js)
+    html = build_html(records, echarts_js, china_geo)
     with open(HTML_PATH, "w", encoding="utf-8") as f:
         f.write(html)
 
@@ -118,6 +123,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   .chart-card { background: #fff; padding: 14px; border-radius: 10px; box-shadow: 0 1px 4px rgba(0,0,0,.06); }
   .chart-card.wide { grid-column: 1 / -1; }
   .chart { width: 100%; height: 320px; }
+  .chart.map { height: 460px; }
   table { width: 100%; border-collapse: collapse; background: #fff; font-size: 12px; }
   th, td { border: 1px solid #e2e8f0; padding: 7px 9px; text-align: center; }
   th { background: #edf2f7; }
@@ -148,6 +154,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
   <div class="charts">
     <div class="chart-card wide"><div id="chartTrend" class="chart"></div></div>
+    <div class="chart-card wide"><div id="chartMap" class="chart map"></div></div>
     <div class="chart-card"><div id="chartRegion" class="chart"></div></div>
     <div class="chart-card"><div id="chartCategory" class="chart"></div></div>
   </div>
@@ -164,8 +171,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 // 数据由 Python 在生成页面时嵌入，浏览器端不再请求任何外部文件
 var DATA = /*__DATA__*/;
 
-// 初始化三个 echarts 实例
+// 注册中国地图（geoJSON 由 Python 内嵌，名称与数据里的"广东省"等一致）
+echarts.registerMap('china', /*__CHINA__*/);
+
+// 初始化四个 echarts 实例
 var cTrend = echarts.init(document.getElementById('chartTrend'));
+var cMap = echarts.init(document.getElementById('chartMap'));
 var cRegion = echarts.init(document.getElementById('chartRegion'));
 var cCategory = echarts.init(document.getElementById('chartCategory'));
 
@@ -216,6 +227,27 @@ function renderTrend(rows) {
   }, true);
 }
 
+// 中国地图：按省份给销售额上色，颜色越深销售额越高
+function renderMap(rows) {
+  var list = groupSum(rows, '省份').map(function(x) { return {name: x[0], value: x[1]}; });
+  var max = list.reduce(function(m, x) { return Math.max(m, x.value); }, 0);
+  cMap.setOption({
+    title: { text: '各省份销售额分布', left: 'center' },
+    tooltip: { trigger: 'item', formatter: '{b}<br/>销售额：{c} 元' },
+    visualMap: {
+      min: 0, max: max || 1, left: 'left', bottom: '10%',
+      text: ['高', '低'], calculable: true,
+      inRange: { color: ['#e0f2fe', '#2b6cb0'] }
+    },
+    series: [{
+      name: '销售额', type: 'map', map: 'china', roam: false,
+      label: { show: true, fontSize: 9 },
+      emphasis: { label: { show: true, fontWeight: 'bold' } },
+      data: list
+    }]
+  }, true);
+}
+
 // 地区排名柱状图
 function renderRegion(rows) {
   var list = groupSum(rows, '省份').slice(0, 10).reverse();
@@ -255,6 +287,7 @@ function render() {
   var rows = readData();
   renderKpis(rows);
   renderTrend(rows);
+  renderMap(rows);
   renderRegion(rows);
   renderCategory(rows);
   renderTable(rows);
